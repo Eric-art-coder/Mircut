@@ -13,6 +13,12 @@ class SynthesizeSpeechArgs: Decodable {
     var voice: String?
 }
 
+class StageMediaArgs: Decodable {
+    var sourcePath: String
+    var outputDirectory: String
+    var fileKey: String
+}
+
 class VeditorMobileMediaPlugin: Plugin {
     @objc public func executeFfmpeg(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(ExecuteArgs.self)
@@ -37,6 +43,48 @@ class VeditorMobileMediaPlugin: Plugin {
     @objc public func cancel(_ invoke: Invoke) throws {
         FFmpegKit.cancel()
         invoke.resolve([:])
+    }
+
+    @objc public func stageMedia(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(StageMediaArgs.self)
+        let source = URL(string: args.sourcePath).flatMap { $0.isFileURL ? $0 : nil }
+            ?? URL(fileURLWithPath: args.sourcePath)
+        let accessed = source.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                source.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            try FileManager.default.createDirectory(
+                atPath: args.outputDirectory,
+                withIntermediateDirectories: true
+            )
+            let ext = source.pathExtension
+                .filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+                .prefix(10)
+            let fileName = ext.isEmpty ? args.fileKey : "\(args.fileKey).\(ext)"
+            let output = URL(fileURLWithPath: args.outputDirectory)
+                .appendingPathComponent(fileName)
+            let outputSize = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size])
+                as? NSNumber
+            if (outputSize?.intValue ?? 0) == 0 {
+                if FileManager.default.fileExists(atPath: output.path) {
+                    try FileManager.default.removeItem(at: output)
+                }
+                let temporary = output.appendingPathExtension("part")
+                try FileManager.default.copyItem(at: source, to: temporary)
+                do {
+                    try FileManager.default.moveItem(at: temporary, to: output)
+                } catch {
+                    try? FileManager.default.removeItem(at: temporary)
+                    throw error
+                }
+            }
+            invoke.resolve(["path": output.path])
+        } catch {
+            invoke.reject("Unable to import selected media: \(error.localizedDescription)")
+        }
     }
 
     @objc public func listTtsVoices(_ invoke: Invoke) throws {

@@ -158,7 +158,7 @@ pub(crate) async fn transcribe(
             "pcm_s16le".into(),
             wav.to_string_lossy().into_owned(),
         ];
-        crate::mobile::execute_ffmpeg(&app, args)?;
+        crate::mobile::execute_ffmpeg(Some(&app), args)?;
         (wav, true)
     };
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -306,7 +306,7 @@ fn build_timeline_mixdown(
         ]);
     }
     args.push(out.to_string_lossy().into_owned());
-    crate::mobile::execute_ffmpeg(app, args)?;
+    crate::mobile::execute_ffmpeg(Some(app), args)?;
     if !out.exists() {
         return Err("时间线音频混音失败".into());
     }

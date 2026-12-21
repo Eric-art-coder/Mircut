@@ -98,11 +98,17 @@ pub(crate) fn preview_asset_frame(
     app: tauri::AppHandle,
 ) -> SeekResult {
     let fx = fx.unwrap_or_default();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let source = {
+        let _ = asset_id;
+        path.clone()
+    };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let source = asset_id
         .as_deref()
         .and_then(|aid| resolve_proxy_source(&app, aid, &path))
         .unwrap_or_else(|| path.clone());
-    render_preview_frame(path, source, secs, fx)
+    render_preview_frame(path, source, secs, fx, Some(&app))
 }
 
 /// 代理解析:代理存在 → 返回其路径;否则触发懒生成并回退原片。
@@ -124,6 +130,7 @@ pub(crate) fn render_preview_frame(
     source_path: String,
     secs: f64,
     fx: PreviewFx,
+    app: Option<&tauri::AppHandle>,
 ) -> SeekResult {
     let dir = std::env::temp_dir().join("veditor-render-cache/asset");
     let _ = std::fs::create_dir_all(&dir);
@@ -184,50 +191,44 @@ pub(crate) fn render_preview_frame(
     }
     let result = (|| {
         for _ in 0..4 {
-            let mut cmd = std::process::Command::new("ffmpeg");
-            cmd.args([
-                "-y",
-                "-nostdin",
-                "-ss",
-                &format!("{source:.3}"),
-                "-i",
-                &source_path,
-                "-frames:v",
-                "1",
-                "-vf",
-                &vf,
-            ]);
-            cmd.args(&out_args).arg(&out_path);
-            let out = cmd.output();
-            match out {
-                Ok(o)
-                    if o.status.success()
-                        && out_path.metadata().map(|m| m.len() > 0).unwrap_or(false) =>
-                {
+            let mut args = vec![
+                "-y".into(),
+                "-nostdin".into(),
+                "-ss".into(),
+                format!("{source:.3}"),
+                "-i".into(),
+                source_path.clone(),
+                "-frames:v".into(),
+                "1".into(),
+                "-vf".into(),
+                vf.clone(),
+            ];
+            args.extend(out_args.clone());
+            args.push(out_path.to_string_lossy().into_owned());
+            match crate::mobile::execute_ffmpeg(app, args) {
+                Ok(()) if out_path.metadata().map(|m| m.len() > 0).unwrap_or(false) => {
                     return SeekResult {
                         jpeg_path: Some(out_path.to_string_lossy().to_string()),
                         error: None,
                     };
                 }
-                Ok(o) => {
+                Ok(()) => {
                     if source <= 0.0 {
                         return SeekResult {
                             jpeg_path: None,
-                            error: Some(format!(
-                                "取帧失败: {}",
-                                String::from_utf8_lossy(&o.stderr)
-                                    .chars()
-                                    .take(160)
-                                    .collect::<String>()
-                            )),
+                            error: Some("取帧失败: FFmpeg 没有生成帧文件".into()),
                         };
                     }
                     source = (source - 0.5).max(0.0);
                 }
                 Err(e) => {
+                    if source > 0.0 {
+                        source = (source - 0.5).max(0.0);
+                        continue;
+                    }
                     return SeekResult {
                         jpeg_path: None,
-                        error: Some(format!("启动 ffmpeg 失败: {e}")),
+                        error: Some(format!("取帧失败: {e}")),
                     };
                 }
             }
@@ -367,12 +368,8 @@ fn spawn_lazy_proxy(app: tauri::AppHandle, asset_id: String, source: String) {
 }
 
 #[tauri::command(async)]
-pub(crate) fn probe_media(path: String) -> Result<MediaInfo, String> {
-    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
-        let _ = &path;
-        return Err(crate::mobile::mobile_media_unavailable("Media probing"));
-    }
-    veditor_media::probe(&PathBuf::from(&path)).map_err(|e| e.to_string())
+pub(crate) fn probe_media(app: tauri::AppHandle, path: String) -> Result<MediaInfo, String> {
+    crate::mobile::probe_media(Some(&app), &path)
 }
 
 /// 从媒体库列表移除素材(连同引用片段,可撤销;不动磁盘文件)。
@@ -460,12 +457,11 @@ pub(crate) struct ImportResult {
 
 #[tauri::command(async)]
 pub(crate) fn import_media(
+    app: tauri::AppHandle,
     path: String,
     state: State<'_, AppState>,
 ) -> Result<ImportResult, String> {
-    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
-        return Err(crate::mobile::mobile_media_unavailable("Media import"));
-    }
+    let path = crate::mobile::stage_media(Some(&app), &path)?;
     // 文本素材(txt/srt/ass/md/lrc):无媒体流,直接建素材(时长 0,拖入轨道生成文字块)
     let ext = PathBuf::from(&path)
         .extension()
@@ -496,7 +492,7 @@ pub(crate) fn import_media(
             info: veditor_media::MediaInfo::default_for_text(),
         });
     }
-    let info = veditor_media::probe(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
+    let info = crate::mobile::probe_media(Some(&app), &path)?;
     let asset = Asset {
         id: format!("a{}", uuid_of(&path)),
         path: path.clone(),
@@ -526,13 +522,60 @@ pub(crate) struct ThumbResult {
 }
 
 #[tauri::command(async)]
-pub(crate) fn gen_thumbnails(path: String, count: u32) -> Result<ThumbResult, String> {
-    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
-        let _ = (path, count);
-        return Err(crate::mobile::mobile_media_unavailable(
-            "Thumbnail generation",
-        ));
+pub(crate) fn gen_thumbnails(
+    app: tauri::AppHandle,
+    path: String,
+    count: u32,
+) -> Result<ThumbResult, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let path = crate::mobile::stage_media(Some(&app), &path)?;
+        let info = crate::mobile::probe_media(Some(&app), &path)?;
+        let duration = info.duration_secs().filter(|d| *d > 0.0).unwrap_or(1.0);
+        let dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|error| error.to_string())?
+            .join("media-cache/thumbs");
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let key = uuid_of(&path);
+        let count = count.min(24);
+        let mut files = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let secs = if duration <= 1.0 {
+                0.0
+            } else {
+                duration * (i as f64 + 0.5) / count.max(1) as f64
+            };
+            let output = dir.join(format!("{key}_{i}.jpg"));
+            crate::mobile::execute_ffmpeg(
+                Some(&app),
+                vec![
+                    "-y".into(),
+                    "-v".into(),
+                    "error".into(),
+                    "-ss".into(),
+                    format!("{secs:.3}"),
+                    "-i".into(),
+                    path.clone(),
+                    "-frames:v".into(),
+                    "1".into(),
+                    "-vf".into(),
+                    "scale=160:-2".into(),
+                    "-q:v".into(),
+                    "3".into(),
+                    output.to_string_lossy().into_owned(),
+                ],
+            )?;
+            if !output.is_file() || output.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+                return Err("移动端缩略图未生成".into());
+            }
+            files.push(output.to_string_lossy().into_owned());
+        }
+        return Ok(ThumbResult { files });
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let _ = app;
     let dir = std::env::temp_dir().join("veditor-media-cache/thumbs");
     let r =
         veditor_media::thumbnails(&PathBuf::from(&path), &dir, count).map_err(|e| e.to_string())?;
@@ -546,13 +589,76 @@ pub(crate) fn gen_thumbnails(path: String, count: u32) -> Result<ThumbResult, St
 }
 
 #[tauri::command(async)]
-pub(crate) fn gen_waveform(path: String) -> Result<veditor_media::Waveform, String> {
-    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
-        let _ = &path;
-        return Err(crate::mobile::mobile_media_unavailable(
-            "Waveform generation",
-        ));
+pub(crate) fn gen_waveform(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<veditor_media::Waveform, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        use std::io::Read;
+        const SAMPLES_PER_SEC: u32 = 10;
+        let path = crate::mobile::stage_media(Some(&app), &path)?;
+        let info = crate::mobile::probe_media(Some(&app), &path)?;
+        if info.audio().is_none() {
+            return Err("媒体不含音频流,无法生成波形".into());
+        }
+        let duration = info.duration_secs().unwrap_or(0.0);
+        if duration <= 0.0 {
+            return Err("媒体时长为 0".into());
+        }
+        let raw_rate = (SAMPLES_PER_SEC * 10).max(1000);
+        let dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|error| error.to_string())?
+            .join("media-cache/waves");
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let output = dir.join(format!("{}.f32le", uuid_of(&path)));
+        crate::mobile::execute_ffmpeg(
+            Some(&app),
+            vec![
+                "-y".into(),
+                "-v".into(),
+                "error".into(),
+                "-i".into(),
+                path,
+                "-vn".into(),
+                "-ac".into(),
+                "1".into(),
+                "-ar".into(),
+                raw_rate.to_string(),
+                "-f".into(),
+                "f32le".into(),
+                output.to_string_lossy().into_owned(),
+            ],
+        )?;
+        let result = (|| {
+            let mut reader = std::fs::File::open(&output).map_err(|error| error.to_string())?;
+            let mut bytes = Vec::new();
+            reader
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            let block = (raw_rate / SAMPLES_PER_SEC).max(1) as usize;
+            let mut peaks = Vec::with_capacity(bytes.len() / (block * 4) + 1);
+            for samples in bytes.chunks_exact(block * 4) {
+                let peak = samples
+                    .chunks_exact(4)
+                    .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()).abs())
+                    .fold(0.0f32, f32::max)
+                    .min(1.0);
+                peaks.push(peak);
+            }
+            Ok(veditor_media::Waveform {
+                peaks,
+                samples_per_sec: SAMPLES_PER_SEC,
+                duration_secs: duration,
+            })
+        })();
+        let _ = std::fs::remove_file(output);
+        return result;
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let _ = app;
     veditor_media::waveform(&PathBuf::from(&path), 10).map_err(|e| e.to_string())
 }
 

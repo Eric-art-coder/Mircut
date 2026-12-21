@@ -6,8 +6,8 @@ mod mobile;
 mod models;
 
 pub use models::{
-    ExecuteRequest, ExecuteResponse, SynthesizeSpeechRequest, SynthesizeSpeechResponse, TtsVoice,
-    TtsVoicesResponse,
+    ExecuteRequest, ExecuteResponse, StageMediaRequest, StageMediaResponse,
+    SynthesizeSpeechRequest, SynthesizeSpeechResponse, TtsVoice, TtsVoicesResponse,
 };
 
 pub trait MobileMediaExt<R: Runtime> {
@@ -65,6 +65,13 @@ impl<R: Runtime> MobileMedia<R> {
     ) -> anyhow::Result<SynthesizeSpeechResponse> {
         self.handle
             .run_mobile_plugin("synthesizeSpeech", request)
+            .map_err(Into::into)
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn stage_media(&self, request: StageMediaRequest) -> anyhow::Result<StageMediaResponse> {
+        self.handle
+            .run_mobile_plugin("stageMedia", request)
             .map_err(Into::into)
     }
 }

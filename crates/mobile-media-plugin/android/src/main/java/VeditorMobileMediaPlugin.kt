@@ -12,7 +12,10 @@ import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFprobeKit
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.net.Uri
+import android.provider.OpenableColumns
 import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 @InvokeArg
@@ -25,6 +28,13 @@ class SynthesizeSpeechArgs {
     var text: String = ""
     var outputPath: String = ""
     var voice: String? = null
+}
+
+@InvokeArg
+class StageMediaArgs {
+    var sourcePath: String = ""
+    var outputDirectory: String = ""
+    var fileKey: String = ""
 }
 
 @TauriPlugin
@@ -55,6 +65,66 @@ class VeditorMobileMediaPlugin(private val activity: Activity) : Plugin(activity
     fun cancel(invoke: Invoke) {
         FFmpegKit.cancel()
         invoke.resolve(JSObject())
+    }
+
+    @Command
+    fun stageMedia(invoke: Invoke) {
+        val args = invoke.parseArgs(StageMediaArgs::class.java)
+        try {
+            val sourceUri = Uri.parse(args.sourcePath)
+            val sourceFile = if (sourceUri.scheme == "file") {
+                File(sourceUri.path ?: throw IllegalArgumentException("Invalid file URL"))
+            } else if (sourceUri.scheme == null) {
+                File(args.sourcePath)
+            } else {
+                null
+            }
+            val displayName = if (sourceUri.scheme == "content") {
+                activity.contentResolver.query(
+                    sourceUri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
+                    } else {
+                        null
+                    }
+                } ?: throw IllegalArgumentException("Unable to read selected media name")
+            } else {
+                sourceFile?.name ?: throw IllegalArgumentException("Unsupported media URI")
+            }
+            val extension = displayName.substringAfterLast('.', "")
+                .takeIf { it.matches(Regex("[A-Za-z0-9]{1,10}")) }
+                ?.let { ".$it" }
+                .orEmpty()
+            val outputDirectory = File(args.outputDirectory)
+            if (!outputDirectory.exists() && !outputDirectory.mkdirs()) {
+                throw IllegalStateException("Unable to create media storage directory")
+            }
+            val output = File(outputDirectory, "${args.fileKey}$extension")
+            if (!output.isFile || output.length() == 0L) {
+                val temporary = File(output.path + ".part")
+                val input = if (sourceUri.scheme == "content") {
+                    activity.contentResolver.openInputStream(sourceUri)
+                        ?: throw IllegalArgumentException("Unable to open selected media")
+                } else {
+                    FileInputStream(sourceFile!!)
+                }
+                input.use { stream ->
+                    temporary.outputStream().use { destination -> stream.copyTo(destination) }
+                }
+                if (!temporary.renameTo(output)) {
+                    temporary.delete()
+                    throw IllegalStateException("Unable to save selected media")
+                }
+            }
+            invoke.resolveObject(mapOf("path" to output.absolutePath))
+        } catch (error: Exception) {
+            invoke.reject("Unable to import selected media: ${error.message}", error)
+        }
     }
 
     @Command

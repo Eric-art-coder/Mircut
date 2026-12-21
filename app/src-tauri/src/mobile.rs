@@ -72,13 +72,14 @@ pub(crate) fn mobile_media_unavailable(feature: &str) -> String {
 }
 
 pub(crate) fn execute_ffmpeg(
-    _app: &tauri::AppHandle,
+    app: Option<&tauri::AppHandle>,
     arguments: Vec<String>,
 ) -> Result<(), String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         use tauri_plugin_veditor_mobile_media::MobileMediaExt;
-        let response = _app
+        let app = app.ok_or_else(|| "Mobile FFmpeg requires an application handle".to_string())?;
+        let response = app
             .mobile_media()
             .execute_ffmpeg(arguments)
             .map_err(|error| error.to_string())?;
@@ -93,6 +94,7 @@ pub(crate) fn execute_ffmpeg(
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        let _ = app;
         let output = std::process::Command::new("ffmpeg")
             .args(arguments)
             .output()
@@ -106,5 +108,73 @@ pub(crate) fn execute_ffmpeg(
                 String::from_utf8_lossy(&output.stderr)
             ))
         }
+    }
+}
+
+pub(crate) fn probe_media(
+    app: Option<&tauri::AppHandle>,
+    path: &str,
+) -> Result<veditor_media::MediaInfo, String> {
+    let path = stage_media(app, path)?;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        use tauri_plugin_veditor_mobile_media::MobileMediaExt;
+        let args = vec![
+            "-v".into(),
+            "error".into(),
+            "-print_format".into(),
+            "json".into(),
+            "-show_format".into(),
+            "-show_streams".into(),
+            path.clone(),
+        ];
+        let app = app.ok_or_else(|| "Mobile FFprobe requires an application handle".to_string())?;
+        let response = app
+            .mobile_media()
+            .execute_ffprobe(args)
+            .map_err(|error| error.to_string())?;
+        if response.return_code != Some(0) {
+            return Err(format!("FFprobe failed: {}", response.output));
+        }
+        serde_json::from_str(&response.output)
+            .map_err(|error| format!("Failed to parse FFprobe output: {error}"))
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = app;
+        veditor_media::probe(std::path::Path::new(&path)).map_err(|error| error.to_string())
+    }
+}
+
+pub(crate) fn stage_media(app: Option<&tauri::AppHandle>, path: &str) -> Result<String, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        use tauri::Manager;
+        use tauri_plugin_veditor_mobile_media::{MobileMediaExt, StageMediaRequest};
+        let app =
+            app.ok_or_else(|| "Mobile media import requires an application handle".to_string())?;
+        let output_directory = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())?
+            .join("media");
+        std::fs::create_dir_all(&output_directory).map_err(|error| error.to_string())?;
+        let source = std::path::Path::new(path);
+        if source.starts_with(&output_directory) && source.is_file() {
+            return Ok(path.to_string());
+        }
+        app.mobile_media()
+            .stage_media(StageMediaRequest {
+                source_path: path.to_string(),
+                output_directory: output_directory.to_string_lossy().into_owned(),
+                file_key: format!("media_{:016x}", crate::util::uuid_of(path)),
+            })
+            .map(|response| response.path)
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = app;
+        Ok(path.to_string())
     }
 }

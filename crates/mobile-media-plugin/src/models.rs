@@ -37,3 +37,16 @@ pub struct SynthesizeSpeechRequest {
 pub struct SynthesizeSpeechResponse {
     pub path: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageMediaRequest {
+    pub source_path: String,
+    pub output_directory: String,
+    pub file_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StageMediaResponse {
+    pub path: String,
+}

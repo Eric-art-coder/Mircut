@@ -1918,6 +1918,7 @@ mod tests {
             fixture.to_string_lossy().to_string(),
             1.0,
             media::PreviewFx::default(),
+            None,
         );
         assert!(r.jpeg_path.is_some(), "asset preview 失败: {:?}", r.error);
     }
