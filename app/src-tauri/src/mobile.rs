@@ -25,7 +25,7 @@ pub(crate) fn get_mobile_info() -> MobileInfo {
             || cfg!(target_os = "macos"),
         native_media_supported: cfg!(target_os = "android") || cfg!(target_os = "ios"),
         project_export_supported: cfg!(not(any(target_os = "android", target_os = "ios"))),
-        ai_models_supported: cfg!(not(any(target_os = "android", target_os = "ios"))),
+        ai_models_supported: true,
     }
 }
 
@@ -69,4 +69,42 @@ pub(crate) fn mobile_media_unavailable(feature: &str) -> String {
     format!(
         "{feature} is not available in the mobile build yet; Android and iOS native media integration is required"
     )
+}
+
+pub(crate) fn execute_ffmpeg(
+    _app: &tauri::AppHandle,
+    arguments: Vec<String>,
+) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        use tauri_plugin_veditor_mobile_media::MobileMediaExt;
+        let response = _app
+            .mobile_media()
+            .execute_ffmpeg(arguments)
+            .map_err(|error| error.to_string())?;
+        if response.return_code == Some(0) {
+            Ok(())
+        } else {
+            Err(format!(
+                "FFmpeg failed with exit code {:?}: {}",
+                response.return_code, response.output
+            ))
+        }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let output = std::process::Command::new("ffmpeg")
+            .args(arguments)
+            .output()
+            .map_err(|error| format!("Failed to start FFmpeg: {error}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "FFmpeg failed with exit code {:?}: {}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        }
+    }
 }

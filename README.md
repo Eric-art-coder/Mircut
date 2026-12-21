@@ -67,7 +67,7 @@ cd app && pnpm mobile:ios:init
 cd app && pnpm mobile:ios:dev
 ```
 
-FFmpegKitNext 源码固定使用 v9.0.2，构建产物写入 `crates/mobile-media-plugin/android/maven` 或 `crates/mobile-media-plugin/ios/Frameworks`，这些原生二进制不会提交到仓库。移动端导入、预览和导出还需接入该桥接；whisper-cli、espeak-ng/piper 等 AI 命令行工具也需要独立的原生实现。
+FFmpegKitNext 源码固定使用 v9.0.2，构建产物写入 `crates/mobile-media-plugin/android/maven` 或 `crates/mobile-media-plugin/ios/Frameworks`，这些原生二进制不会提交到仓库。AI 字幕使用 `whisper-rs` 内嵌推理和按需下载的 `ggml-base.bin` / `ggml-small.bin`；TTS 使用 Android/iOS 系统语音，具体音色由设备及系统安装情况决定，不依赖 `whisper-cli`、`espeak-ng` 或 Piper。Whisper 模型保存在应用私有数据目录。桌面继续使用原有 CLI/Piper 实现。普通媒体导入、预览和项目导出尚未全部接入移动端 FFmpeg 桥接。
 
 原先的手动初始化命令:
 

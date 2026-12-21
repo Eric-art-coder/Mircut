@@ -1,6 +1,6 @@
 //! 内置 whisper 引擎(whisper-rs 进程内推理):
 //! 引擎直接编译进应用二进制,无需用户安装 whisper-cli。
-//! 输入媒体先经 ffmpeg 转为 16kHz 单声道 wav,再逐样本推理。
+//! 输入媒体经 FFmpeg/FFmpegKit 转为 16kHz 单声道 wav,再逐样本推理。
 
 use crate::{Transcriber, TranscriptSegment};
 use anyhow::{anyhow, Context};
@@ -55,6 +55,18 @@ impl WhisperEmbedded {
     ) -> Result<Vec<TranscriptSegment>, anyhow::Error> {
         self.transcribe_impl(media, Some(progress))
     }
+
+    pub fn transcribe_wav_with_progress(
+        &mut self,
+        wav: &Path,
+        progress: std::sync::mpsc::Sender<i32>,
+    ) -> Result<Vec<TranscriptSegment>, anyhow::Error> {
+        self.transcribe_wav_impl(wav, Some(progress))
+    }
+
+    pub fn transcribe_wav(&mut self, wav: &Path) -> Result<Vec<TranscriptSegment>, anyhow::Error> {
+        self.transcribe_wav_impl(wav, None)
+    }
 }
 
 impl Transcriber for WhisperEmbedded {
@@ -69,15 +81,35 @@ impl WhisperEmbedded {
         media: &Path,
         progress_tx: Option<std::sync::mpsc::Sender<i32>>,
     ) -> Result<Vec<TranscriptSegment>, anyhow::Error> {
+        if !self.is_available() {
+            return Err(anyhow!("模型文件不存在: {}", self.model_path.display()));
+        }
+        let wav = self.to_wav16(media)?;
+        let result = self.transcribe_wav_impl(&wav, progress_tx);
+        let _ = std::fs::remove_file(&wav);
+        result
+    }
+
+    fn transcribe_wav_impl(
+        &mut self,
+        wav: &Path,
+        progress_tx: Option<std::sync::mpsc::Sender<i32>>,
+    ) -> Result<Vec<TranscriptSegment>, anyhow::Error> {
         use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
         if !self.is_available() {
             return Err(anyhow!("模型文件不存在: {}", self.model_path.display()));
         }
-        let wav = self.to_wav16(media)?;
-        let mut reader = hound::WavReader::open(&wav).context("读取 wav 失败")?;
+        let mut reader = hound::WavReader::open(wav).context("读取 wav 失败")?;
+        let spec = reader.spec();
+        anyhow::ensure!(
+            spec.sample_rate == 16_000
+                && spec.channels == 1
+                && spec.sample_format == hound::SampleFormat::Int
+                && spec.bits_per_sample == 16,
+            "Whisper 输入必须是 16kHz 单声道 16-bit PCM WAV"
+        );
         let orig = reader.samples::<i16>().collect::<Result<Vec<_>, _>>()?;
-        let _ = std::fs::remove_file(&wav);
         if orig.is_empty() {
             return Ok(Vec::new());
         }
@@ -128,5 +160,38 @@ impl WhisperEmbedded {
             });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transcribe_wav_rejects_audio_with_wrong_sample_rate() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir();
+        let wav_path = dir.join(format!("veditor-whisper-test-{nonce}.wav"));
+        let model_path = dir.join(format!("veditor-whisper-test-{nonce}.bin"));
+        std::fs::write(&model_path, []).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&wav_path, spec).unwrap();
+        writer.write_sample(0i16).unwrap();
+        writer.finalize().unwrap();
+
+        let mut whisper = WhisperEmbedded::new(&model_path);
+        let error = whisper.transcribe_wav(&wav_path).unwrap_err();
+        assert!(error.to_string().contains("16kHz 单声道 16-bit PCM WAV"));
+
+        let _ = std::fs::remove_file(wav_path);
+        let _ = std::fs::remove_file(model_path);
     }
 }

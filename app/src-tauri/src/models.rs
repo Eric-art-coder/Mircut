@@ -6,7 +6,8 @@
 //! - 已存在(校验大小)即跳过;支持离线--下载失败返回错误,不阻塞。
 
 use crate::state::AppState;
-use tauri::State;
+use std::io::{Read, Write};
+use tauri::{Manager, State};
 
 /// 模型注册表(可下载的已知模型)。
 pub(crate) struct ModelEntry {
@@ -58,20 +59,30 @@ pub(crate) const MODELS: &[ModelEntry] = &[
 ];
 
 /// 模型目录。
-pub(crate) fn models_dir() -> std::path::PathBuf {
-    std::env::var("HOME")
+pub(crate) fn models_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return app
+            .path()
+            .app_data_dir()
+            .map(|dir| dir.join("models"))
+            .map_err(|error| error.to_string());
+    }
+    Ok(std::env::var("HOME")
         .map(|h| std::path::PathBuf::from(h).join(".veditor/models"))
-        .unwrap_or_else(|_| std::env::temp_dir().join("veditor-models"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("veditor-models")))
 }
 
 /// 模型清单(注册表 + 本地是否已下载 + whisper-cli 可用性)。
 #[tauri::command]
-pub(crate) fn list_models() -> Vec<serde_json::Value> {
-    let dir = models_dir();
+pub(crate) fn list_models(app: tauri::AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    let dir = models_dir(&app)?;
     // 引擎已内置(whisper-rs 编译进应用):ggml 模型即下即用,无需外部 CLI
     let whisper_ok = true;
-    MODELS
+    Ok(MODELS
         .iter()
+        .filter(|model| {
+            !cfg!(any(target_os = "android", target_os = "ios")) || model.id.starts_with("ggml-")
+        })
         .map(|m| {
             let p = dir.join(m.id);
             let downloaded = p.exists()
@@ -96,7 +107,7 @@ pub(crate) fn list_models() -> Vec<serde_json::Value> {
                 "engineAvailable": engine_ok,
             })
         })
-        .collect()
+        .collect())
 }
 
 fn cmd_available(bin: &str) -> bool {
@@ -107,57 +118,79 @@ fn cmd_available(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 下载模型(流式写盘 + 进度事件;已存在直接成功)。
+/// 下载模型(流式 HTTP 写盘 + 进度事件;已存在且完整时直接成功)。
 #[tauri::command(async)]
 pub(crate) fn download_model(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let entry = MODELS
         .iter()
         .find(|m| m.id == id)
         .ok_or_else(|| format!("未知模型: {id}"))?;
-    let dir = models_dir();
+    if cfg!(any(target_os = "android", target_os = "ios")) && !entry.id.starts_with("ggml-") {
+        return Err("移动端仅支持下载 Whisper 识别模型；TTS 使用系统语音".into());
+    }
+    let dir = models_dir(&app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dest = dir.join(entry.id);
-    if dest.exists() {
-        let _ = tauri::Emitter::emit(
-            &app,
-            "model-download-progress",
-            serde_json::json!({ "id": id, "percent": 100.0, "done": true }),
-        );
-        return Ok(());
-    }
-    // 系统无 curl/wget 时无法下载(保持零依赖)
-    let curl = cmd_available("curl");
-    let wget = cmd_available("wget");
-    if !curl && !wget {
-        return Err(
-            "需要 curl 或 wget 下载模型(离线环境请手动放置模型文件到 ~/.veditor/models/)".into(),
-        );
+    if let Ok(metadata) = dest.metadata() {
+        let len = metadata.len();
+        if (entry.size * 98 / 100..=entry.size * 102 / 100).contains(&len) {
+            let _ = tauri::Emitter::emit(
+                &app,
+                "model-download-progress",
+                serde_json::json!({ "id": id, "percent": 100.0, "done": true }),
+            );
+            return Ok(());
+        }
+        std::fs::remove_file(&dest).map_err(|error| format!("删除不完整模型失败: {error}"))?;
     }
     // B4:启动时清扫残留 .part(进程被杀时遗留)
     clean_part_files(&dir);
     let tmp = dir.join(format!("{}.part", entry.id));
-    let status = if curl {
-        std::process::Command::new("curl")
-            .args(["-L", "--fail", "--retry", "3", "--max-time", "3600", "-o"])
-            .arg(&tmp)
-            .arg(entry.url)
-            .status()
-            .map_err(|e| e.to_string())?
-    } else {
-        std::process::Command::new("wget")
-            .args(["-O", "--tries=3", "--timeout=60"])
-            .arg(&tmp)
-            .arg(entry.url)
-            .status()
-            .map_err(|e| e.to_string())?
-    };
-    if !status.success() {
+    let download_result = (|| -> Result<(), String> {
+        let response = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(30))
+            .timeout_read(std::time::Duration::from_secs(300))
+            .timeout_write(std::time::Duration::from_secs(60))
+            .build()
+            .get(entry.url)
+            .call()
+            .map_err(|error| format!("模型下载失败: {error}"))?;
+        let total = response
+            .header("Content-Length")
+            .and_then(|length| length.parse::<u64>().ok())
+            .filter(|length| *length > 0);
+        let mut reader = response.into_reader();
+        let mut file = std::fs::File::create(&tmp).map_err(|error| error.to_string())?;
+        let mut downloaded = 0u64;
+        let mut last_percent = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let count = reader
+                .read(&mut buffer)
+                .map_err(|error| format!("模型下载中断: {error}"))?;
+            if count == 0 {
+                break;
+            }
+            file.write_all(&buffer[..count])
+                .map_err(|error| error.to_string())?;
+            downloaded += count as u64;
+            if let Some(total) = total {
+                let percent = (downloaded.saturating_mul(100) / total).min(100);
+                if percent > last_percent {
+                    last_percent = percent;
+                    let _ = tauri::Emitter::emit(
+                        &app,
+                        "model-download-progress",
+                        serde_json::json!({ "id": id, "percent": percent, "done": false }),
+                    );
+                }
+            }
+        }
+        file.sync_all().map_err(|error| error.to_string())
+    })();
+    if let Err(error) = download_result {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!(
-            "下载失败(退出码 {:?}): {}",
-            status.code(),
-            entry.url
-        ));
+        return Err(error);
     }
     // 完整性校验:精确字节(±2% 容差,防半截模型;此前"过半"过松)
     let ok = tmp
@@ -194,8 +227,12 @@ fn clean_part_files(dir: &std::path::Path) {
 
 /// 删除本地模型(释放磁盘)。
 #[tauri::command]
-pub(crate) fn delete_model(id: String, _state: State<'_, AppState>) -> Result<(), String> {
-    let dest = models_dir().join(&id);
+pub(crate) fn delete_model(
+    app: tauri::AppHandle,
+    id: String,
+    _state: State<'_, AppState>,
+) -> Result<(), String> {
+    let dest = models_dir(&app)?.join(&id);
     if dest.exists() {
         std::fs::remove_file(&dest).map_err(|e| e.to_string())?;
     }

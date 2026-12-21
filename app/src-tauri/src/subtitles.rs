@@ -2,6 +2,8 @@
 use crate::state::AppState;
 use serde::Serialize;
 use std::path::PathBuf;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use tauri::Manager;
 use tauri::State;
 use veditor_ai::Transcriber;
 
@@ -14,8 +16,8 @@ pub(crate) struct AsrResult {
     pub cancelled: bool,
 }
 
-/// 识别单个媒体文件(whisper 优先,降级静音切分)。
-/// progress = whisper 进度通道(0-100;仅进程内引擎支持,外部 CLI/静音切分忽略)。
+/// 识别单个媒体文件(优先内嵌 whisper;桌面可降级为 CLI/静音切分)。
+/// progress = 内嵌 whisper 进度通道(0-100)。
 /// model = 用户所选模型文件(必须存在;None = 缺省顺序 small→base)。
 /// language = 识别语言(whisper 语言代码;None = auto)。
 fn transcribe_media(
@@ -23,21 +25,30 @@ fn transcribe_media(
     progress: Option<std::sync::mpsc::Sender<i32>>,
     model_id: Option<String>,
     language: Option<String>,
+    models_dir: &std::path::Path,
+    wav_input: bool,
 ) -> Result<AsrResult, String> {
-    let models_dir =
-        std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".veditor/models");
     let model = match model_id {
         Some(id) => {
+            if !matches!(id.as_str(), "ggml-base.bin" | "ggml-small.bin") {
+                return Err(format!("不支持的 Whisper 模型: {id}"));
+            }
             let p = models_dir.join(&id);
             if !p.exists() {
                 return Err(format!("所选模型不存在: {}", id));
             }
             Some(p)
         }
-        None => ["ggml-small.bin", "ggml-base.bin"]
-            .iter()
-            .map(|n| models_dir.join(n))
-            .find(|p| p.exists()),
+        None => {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let candidates = ["ggml-base.bin", "ggml-small.bin"];
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let candidates = ["ggml-small.bin", "ggml-base.bin"];
+            candidates
+                .iter()
+                .map(|n| models_dir.join(n))
+                .find(|p| p.exists())
+        }
     };
     let lang = language.unwrap_or_else(|| "auto".into());
     // 优先内置引擎(whisper-rs 进程内推理,模型即用);再退回外部 whisper-cli;最后静音切分
@@ -45,41 +56,53 @@ fn transcribe_media(
     let segments = if let Some(model) = &model {
         let mut emb = veditor_ai::embedded::WhisperEmbedded::new(model);
         emb.language = lang.clone();
-        match match progress {
-            Some(tx) => emb.transcribe_with_progress(media, tx),
-            None => emb.transcribe(media),
+        match match (progress, wav_input) {
+            (Some(tx), true) => emb.transcribe_wav_with_progress(media, tx),
+            (None, true) => emb.transcribe_wav(media),
+            (Some(tx), false) => emb.transcribe_with_progress(media, tx),
+            (None, false) => emb.transcribe(media),
         } {
             Ok(s) => {
                 engine = "whisper-embedded".into();
                 s
             }
             Err(e) => {
-                eprintln!("内置引擎识别失败,尝试外部 whisper-cli: {e}");
-                if let Some(cli) = crate::config::resolve_whisper_cli() {
-                    let mut w = veditor_ai::WhisperCli::new(model).with_cli_path(cli);
-                    w.language = lang.clone();
-                    match w.transcribe(media) {
-                        Ok(s) => {
-                            engine = "whisper-cli".into();
-                            s
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                return Err(format!("内置 Whisper 识别失败: {e}"));
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    eprintln!("内置引擎识别失败,尝试外部 whisper-cli: {e}");
+                    if let Some(cli) = crate::config::resolve_whisper_cli() {
+                        let mut w = veditor_ai::WhisperCli::new(model).with_cli_path(cli);
+                        w.language = lang.clone();
+                        match w.transcribe(media) {
+                            Ok(s) => {
+                                engine = "whisper-cli".into();
+                                s
+                            }
+                            Err(_) => {
+                                let mut sil = veditor_ai::SilenceSegments::default();
+                                engine = "silence".into();
+                                sil.transcribe(media).map_err(|e| e.to_string())?
+                            }
                         }
-                        Err(_) => {
-                            let mut sil = veditor_ai::SilenceSegments::default();
-                            engine = "silence".into();
-                            sil.transcribe(media).map_err(|e| e.to_string())?
-                        }
+                    } else {
+                        let mut sil = veditor_ai::SilenceSegments::default();
+                        engine = "silence".into();
+                        sil.transcribe(media).map_err(|e| e.to_string())?
                     }
-                } else {
-                    let mut sil = veditor_ai::SilenceSegments::default();
-                    engine = "silence".into();
-                    sil.transcribe(media).map_err(|e| e.to_string())?
                 }
             }
         }
     } else {
-        let mut sil = veditor_ai::SilenceSegments::default();
-        engine = "silence".into();
-        sil.transcribe(media).map_err(|e| e.to_string())?
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return Err("请先下载 Whisper base 或 small 模型后再进行 AI 字幕识别".into());
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let mut sil = veditor_ai::SilenceSegments::default();
+            engine = "silence".into();
+            sil.transcribe(media).map_err(|e| e.to_string())?
+        }
     };
     Ok(AsrResult {
         segments,
@@ -110,15 +133,55 @@ pub(crate) async fn transcribe(
     use tauri::Emitter;
     let _ = state;
     ASR_CANCEL.store(false, Ordering::SeqCst);
+    let models_dir = crate::models::models_dir(&app)?;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let (p, wav_input) = {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let filename = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let wav = dir.join(format!("whisper-input-{filename}.wav"));
+        let args = vec![
+            "-y".into(),
+            "-v".into(),
+            "error".into(),
+            "-i".into(),
+            path,
+            "-ar".into(),
+            "16000".into(),
+            "-ac".into(),
+            "1".into(),
+            "-c:a".into(),
+            "pcm_s16le".into(),
+            wav.to_string_lossy().into_owned(),
+        ];
+        crate::mobile::execute_ffmpeg(&app, args)?;
+        (wav, true)
+    };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let (p, wav_input) = (PathBuf::from(path), false);
     // 推理放阻塞线程池;whisper 进度(0-100)经通道转发为 Tauri 事件
     let (tx, rx) = std::sync::mpsc::channel::<i32>();
-    let p = path.clone();
+    let model_dir = models_dir.clone();
+    let task_path = p.clone();
     let task = tauri::async_runtime::spawn_blocking(move || {
-        transcribe_media(std::path::Path::new(&p), Some(tx), model_id, language)
+        transcribe_media(
+            &task_path,
+            Some(tx),
+            model_id,
+            language,
+            &model_dir,
+            wav_input,
+        )
     });
     loop {
         if ASR_CANCEL.load(Ordering::SeqCst) {
             // 放弃等待:任务脱离(spawn_blocking 继续跑完,结果随通道关闭丢弃)
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = std::fs::remove_file(&p);
             return Ok(AsrResult {
                 segments: Vec::new(),
                 engine: "cancelled".into(),
@@ -138,14 +201,19 @@ pub(crate) async fn transcribe(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    let r = task.await.map_err(|e| format!("识别任务失败: {e}"))??;
+    let result = task.await.map_err(|e| format!("识别任务失败: {e}"))?;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = std::fs::remove_file(&p);
+    let r = result?;
     let _ = app.emit("transcribe-progress", serde_json::json!({ "percent": 100 }));
     Ok(r)
 }
 
 /// 整条时间线混音导出为 16k mono wav(供语音识别;忽略变速/淡入淡出)。
-fn build_timeline_mixdown(state: &State<'_, AppState>) -> Result<PathBuf, String> {
-    use std::process::Command;
+fn build_timeline_mixdown(
+    state: &State<'_, AppState>,
+    app: &tauri::AppHandle,
+) -> Result<PathBuf, String> {
     // 仅在收集片段信息时持锁;ffmpeg 等待(长素材可达分钟级)绝不持锁 ——
     // 否则整条命令层(含 get_document)在等待期间全部冻结,窗口无响应。
     let (items, out) = {
@@ -181,31 +249,37 @@ fn build_timeline_mixdown(state: &State<'_, AppState>) -> Result<PathBuf, String
     };
 
     // 单片段:直接裁剪该片段;多片段:多输入 adelay+amix 混音
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-y", "-v", "error", "-nostdin"]);
+    let mut args = vec!["-y".into(), "-v".into(), "error".into(), "-nostdin".into()];
     let mut filters: Vec<String> = Vec::new();
     let mut mix: Vec<String> = Vec::new();
     if items.len() == 1 {
         let (path, _, src_in, dur) = (&items[0].0, &items[0].1, &items[0].2, &items[0].3);
-        cmd.args([
-            "-ss",
-            &format!("{src_in:.3}"),
-            "-t",
-            &format!("{dur:.3}"),
-            "-i",
-            path,
+        args.extend([
+            "-ss".into(),
+            format!("{src_in:.3}"),
+            "-t".into(),
+            format!("{dur:.3}"),
+            "-i".into(),
+            path.clone(),
         ]);
         filters.push("[0:a]aresample=16000,pan=mono[c0]".to_string());
-        cmd.args(["-map", "[c0]", "-ar", "16000", "-ac", "1"]);
+        args.extend([
+            "-map".into(),
+            "[c0]".into(),
+            "-ar".into(),
+            "16000".into(),
+            "-ac".into(),
+            "1".into(),
+        ]);
     } else {
         for (i, (path, _start, src_in, dur)) in items.iter().enumerate() {
-            cmd.args([
-                "-ss",
-                &format!("{src_in:.3}"),
-                "-t",
-                &format!("{dur:.3}"),
-                "-i",
-                path,
+            args.extend([
+                "-ss".into(),
+                format!("{src_in:.3}"),
+                "-t".into(),
+                format!("{dur:.3}"),
+                "-i".into(),
+                path.clone(),
             ]);
             let ms = 0; // 各片段按素材内裁剪,延迟用 adelay 放到 filter 里按时间轴起点
             let _ = ms;
@@ -220,20 +294,20 @@ fn build_timeline_mixdown(state: &State<'_, AppState>) -> Result<PathBuf, String
             mix.join(""),
             mix.len()
         ));
-        cmd.args([
-            "-filter_complex",
-            &filters.join("\n"),
-            "-map",
-            "[cm]",
-            "-ar",
-            "16000",
-            "-ac",
-            "1",
+        args.extend([
+            "-filter_complex".into(),
+            filters.join("\n"),
+            "-map".into(),
+            "[cm]".into(),
+            "-ar".into(),
+            "16000".into(),
+            "-ac".into(),
+            "1".into(),
         ]);
     }
-    cmd.arg(&out);
-    let st = cmd.status().map_err(|e| e.to_string())?;
-    if !st.success() || !out.exists() {
+    args.push(out.to_string_lossy().into_owned());
+    crate::mobile::execute_ffmpeg(app, args)?;
+    if !out.exists() {
         return Err("时间线音频混音失败".into());
     }
     Ok(out)
@@ -241,9 +315,13 @@ fn build_timeline_mixdown(state: &State<'_, AppState>) -> Result<PathBuf, String
 
 /// 整条时间线 AI 识别:混音全部音频片段 → whisper/静音切分 → 生成字幕。
 #[tauri::command(async)]
-pub(crate) fn transcribe_timeline(state: State<'_, AppState>) -> Result<AsrResult, String> {
-    let wav = build_timeline_mixdown(&state)?;
-    let r = transcribe_media(&wav, None, None, None)?;
+pub(crate) fn transcribe_timeline(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AsrResult, String> {
+    let wav = build_timeline_mixdown(&state, &app)?;
+    let models_dir = crate::models::models_dir(&app)?;
+    let r = transcribe_media(&wav, None, None, None, &models_dir, true)?;
     let _ = std::fs::remove_file(wav);
     Ok(r)
 }

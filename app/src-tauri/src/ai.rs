@@ -1,23 +1,40 @@
 //! AI:TTS 配音 + 人声分离 + 模型管理(自动拆分自 main.rs)。
 use crate::state::AppState;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::util::env_has;
 use serde::Serialize;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use tauri::Manager;
 use tauri::State;
 use veditor_core::{Asset, AssetRef, Clip, Command, Compound, SetFx};
 
-/// TTS 音色清单(piper:~/.veditor/voices/*.onnx;espeak 无音色概念)。
+/// TTS 音色清单(桌面 Piper 模型或移动设备系统语音)。
 #[tauri::command]
-pub(crate) fn list_tts_voices() -> Vec<serde_json::Value> {
-    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
-        return vec![];
+pub(crate) fn list_tts_voices(_app: tauri::AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        use tauri_plugin_veditor_mobile_media::MobileMediaExt;
+        return _app
+            .mobile_media()
+            .list_tts_voices()
+            .map(|voices| {
+                voices
+                    .into_iter()
+                    .map(|voice| serde_json::json!({ "id": voice.id, "name": voice.name }))
+                    .collect()
+            })
+            .map_err(|error| error.to_string());
     }
-    if !env_has("piper") {
-        return vec![];
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if !env_has("piper") {
+            return Ok(vec![]);
+        }
+        Ok(veditor_ai::list_piper_voices()
+            .into_iter()
+            .map(|v| serde_json::json!({ "id": v, "name": v }))
+            .collect())
     }
-    veditor_ai::list_piper_voices()
-        .into_iter()
-        .map(|v| serde_json::json!({ "id": v, "name": v }))
-        .collect()
 }
 
 #[derive(Serialize)]
@@ -28,67 +45,131 @@ pub(crate) struct TtsResult {
 
 #[tauri::command(async)]
 pub(crate) fn tts_synthesize(
+    _app: tauri::AppHandle,
     text: String,
     id: String,
     voice: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<TtsResult, String> {
-    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
-        return Err(crate::mobile::mobile_media_unavailable("TTS synthesis"));
-    }
-    let _ = state;
-    let engine = if env_has("piper") {
-        "piper"
-    } else {
-        // 降级不静默:前端按 engine 提示机械音
-        "espeak-ng"
-    };
-    // D3:指定音色缺失时报错(此前静默回退默认音色,用户选 A 得到 B);
-    // 音色来源:voices/(手动放置)或 models/(模型面板下载)
-    let voice_path = match voice.as_deref() {
-        Some(v) => {
-            let home = std::env::var("HOME").ok();
-            let candidates = home
-                .iter()
-                .flat_map(|h| {
-                    [
-                        std::path::PathBuf::from(h)
-                            .join(".veditor/voices")
-                            .join(format!("{v}.onnx")),
-                        std::path::PathBuf::from(h)
-                            .join(".veditor/models")
-                            .join(format!("{v}.onnx")),
-                    ]
-                })
-                .collect::<Vec<_>>();
-            candidates
-                .into_iter()
-                .find(|p| p.exists())
-                .map(Some)
-                .unwrap_or_else(|| {
-                    Some(std::path::PathBuf::from(format!(
-                        "~/.veditor/voices/{v}.onnx"
-                    )))
-                })
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        use tauri_plugin_veditor_mobile_media::{MobileMediaExt, SynthesizeSpeechRequest};
+        let out_dir = _app
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join("tts");
+        std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+        let safe_id: String = id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(80)
+            .collect();
+        if safe_id.is_empty() {
+            return Err("TTS output ID must contain letters or digits".into());
         }
-        None => None,
-    };
-    let resolved = voice_path.clone().filter(|p| p.exists());
-    if let (Some(v), None) = (voice.as_deref(), &resolved) {
-        return Err(format!(
-            "音色模型不存在: {v}.onnx(可在字幕面板下载 Piper 音色,或放入 ~/.veditor/voices/)"
-        ));
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let output_path = out_dir.join(format!("tts-{safe_id}-{nonce}.wav"));
+        let response = _app
+            .mobile_media()
+            .synthesize_speech(SynthesizeSpeechRequest {
+                text,
+                output_path: output_path.to_string_lossy().into_owned(),
+                voice,
+            })
+            .map_err(|error| error.to_string())?;
+        let reader = hound::WavReader::open(&response.path)
+            .map_err(|error| format!("读取系统语音 WAV 失败: {error}"))?;
+        let spec = reader.spec();
+        if spec.sample_rate == 0 {
+            return Err("系统语音 WAV 的采样率无效".into());
+        }
+        let duration_secs = reader.duration() as f64 / spec.sample_rate as f64;
+        let size_bytes = std::fs::metadata(&response.path)
+            .map_err(|error| format!("读取系统语音文件信息失败: {error}"))?
+            .len();
+        let asset = Asset {
+            id: format!("a{}", crate::util::uuid_of(&response.path)),
+            path: response.path.clone(),
+            duration_secs,
+            has_video: false,
+            has_audio: true,
+            width: None,
+            height: None,
+            fps: None,
+            name: Some("系统语音配音".into()),
+            tags: vec!["TTS".into()],
+            size_bytes,
+        };
+        let mut inner = state.inner.lock().unwrap();
+        inner.ensure();
+        if inner.doc.asset(&asset.id).is_none() {
+            inner.doc.assets.push(asset);
+        }
+        return Ok(TtsResult {
+            path: response.path,
+            engine: "native".into(),
+        });
     }
-    let tts = veditor_ai::Tts {
-        engine: engine.into(),
-        out_dir: std::env::temp_dir().join("veditor-tts"),
-        voice: resolved,
-    };
-    let wav = tts.synthesize(&text, &id).map_err(|e| e.to_string())?;
-    Ok(TtsResult {
-        path: wav.to_string_lossy().to_string(),
-        engine: engine.into(),
-    })
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = state;
+        let engine = if env_has("piper") {
+            "piper"
+        } else {
+            // 降级不静默:前端按 engine 提示机械音
+            "espeak-ng"
+        };
+        // D3:指定音色缺失时报错(此前静默回退默认音色,用户选 A 得到 B);
+        // 音色来源:voices/(手动放置)或 models/(模型面板下载)
+        let voice_path = match voice.as_deref() {
+            Some(v) => {
+                let home = std::env::var("HOME").ok();
+                let candidates = home
+                    .iter()
+                    .flat_map(|h| {
+                        [
+                            std::path::PathBuf::from(h)
+                                .join(".veditor/voices")
+                                .join(format!("{v}.onnx")),
+                            std::path::PathBuf::from(h)
+                                .join(".veditor/models")
+                                .join(format!("{v}.onnx")),
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                candidates
+                    .into_iter()
+                    .find(|p| p.exists())
+                    .map(Some)
+                    .unwrap_or_else(|| {
+                        Some(std::path::PathBuf::from(format!(
+                            "~/.veditor/voices/{v}.onnx"
+                        )))
+                    })
+            }
+            None => None,
+        };
+        let resolved = voice_path.clone().filter(|p| p.exists());
+        if let (Some(v), None) = (voice.as_deref(), &resolved) {
+            return Err(format!(
+                "音色模型不存在: {v}.onnx(可在字幕面板下载 Piper 音色,或放入 ~/.veditor/voices/)"
+            ));
+        }
+        let tts = veditor_ai::Tts {
+            engine: engine.into(),
+            out_dir: std::env::temp_dir().join("veditor-tts"),
+            voice: resolved,
+        };
+        let wav = tts.synthesize(&text, &id).map_err(|e| e.to_string())?;
+        Ok(TtsResult {
+            path: wav.to_string_lossy().to_string(),
+            engine: engine.into(),
+        })
+    }
 }
 
 /// 人声分离引擎状态(引擎名;None = 不可用,前端降级提示用)。

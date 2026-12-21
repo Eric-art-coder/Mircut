@@ -102,13 +102,17 @@ function TextPanelInner({ doc, playheadRef, onSeek, onRefresh }: Props) {
         id: `tts_${Date.now()}`,
         voice: voice || null,
       });
-      await invoke("import_media", { path: r.path });
+      if (r.engine !== "native") {
+        await invoke("import_media", { path: r.path });
+      }
       await onRefresh();
-      setStatus(
-        r.engine === "piper"
-          ? `配音已生成并导入: ${r.path}(双击媒体库加入音频轨)`
-          : `配音已生成(espeak-ng 机械音;安装 piper-tts 可获得自然语音)`
-      );
+      const message =
+        r.engine === "native"
+          ? `系统语音配音已生成并导入: ${r.path}(双击媒体库加入音频轨)`
+          : r.engine === "piper"
+            ? `配音已生成并导入: ${r.path}(双击媒体库加入音频轨)`
+            : `配音已生成(espeak-ng 机械音;安装 piper-tts 可获得自然语音)`;
+      setStatus(message);
     } catch (e) {
       setStatus(`TTS 失败: ${e}`);
     }
@@ -170,12 +174,12 @@ function TextPanelInner({ doc, playheadRef, onSeek, onRefresh }: Props) {
           onChange={(e) => setTtsText(e.target.value)}
         />
         <label style={{ display: "block", marginBottom: 6 }}>
-          音色(piper):
+          音色:
           <PopupSelect
             wrapStyle={{ width: "100%" }}
             value={voice}
             onChange={(v) => setVoice(v)}
-            title="音色模型放 ~/.veditor/voices/*.onnx(含同名 .json);空 = piper 默认"
+            title="移动端使用设备已安装的离线语音;桌面端使用 Piper 音色"
             options={[
               { value: "", label: "默认" },
               ...voices.map((v) => ({ value: v.id, label: v.name })),

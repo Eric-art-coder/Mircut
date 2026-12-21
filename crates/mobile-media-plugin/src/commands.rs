@@ -1,14 +1,16 @@
-use crate::{ExecuteRequest, ExecuteResponse, MobileMediaExt};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use crate::MobileMediaExt;
+use crate::{ExecuteRequest, ExecuteResponse};
 use tauri::{AppHandle, Runtime};
 
 #[tauri::command]
 pub async fn execute_ffmpeg<R: Runtime>(
-    app: AppHandle<R>,
+    _app: AppHandle<R>,
     request: ExecuteRequest,
 ) -> Result<ExecuteResponse, String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        app.mobile_media()
+        _app.mobile_media()
             .execute_ffmpeg(request.arguments)
             .map_err(|error| error.to_string())
     }
@@ -20,12 +22,12 @@ pub async fn execute_ffmpeg<R: Runtime>(
 
 #[tauri::command]
 pub async fn execute_ffprobe<R: Runtime>(
-    app: AppHandle<R>,
+    _app: AppHandle<R>,
     request: ExecuteRequest,
 ) -> Result<ExecuteResponse, String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        app.mobile_media()
+        _app.mobile_media()
             .execute_ffprobe(request.arguments)
             .map_err(|error| error.to_string())
     }
