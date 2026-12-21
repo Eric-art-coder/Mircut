@@ -12,12 +12,30 @@ export interface TauriMobileInfo {
   platform: "android" | "ios" | "desktop";
   isMobile: boolean;
   ffmpegSupported: boolean;
+  nativeMediaSupported: boolean;
+  projectExportSupported: boolean;
+  aiModelsSupported: boolean;
+}
+
+export interface TauriMobilePaths {
+  appData: string;
+  cache: string;
+  temp: string;
 }
 
 export async function getTauriMobileInfo(): Promise<TauriMobileInfo | null> {
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     return await invoke<TauriMobileInfo>("get_mobile_info");
+  } catch {
+    return null;
+  }
+}
+
+export async function getTauriMobilePaths(): Promise<TauriMobilePaths | null> {
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<TauriMobilePaths>("get_mobile_paths");
   } catch {
     return null;
   }

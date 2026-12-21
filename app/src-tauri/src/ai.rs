@@ -8,6 +8,9 @@ use veditor_core::{Asset, AssetRef, Clip, Command, Compound, SetFx};
 /// TTS 音色清单(piper:~/.veditor/voices/*.onnx;espeak 无音色概念)。
 #[tauri::command]
 pub(crate) fn list_tts_voices() -> Vec<serde_json::Value> {
+    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
+        return vec![];
+    }
     if !env_has("piper") {
         return vec![];
     }
@@ -30,6 +33,9 @@ pub(crate) fn tts_synthesize(
     voice: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<TtsResult, String> {
+    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
+        return Err(crate::mobile::mobile_media_unavailable("TTS synthesis"));
+    }
     let _ = state;
     let engine = if env_has("piper") {
         "piper"
@@ -88,6 +94,9 @@ pub(crate) fn tts_synthesize(
 /// 人声分离引擎状态(引擎名;None = 不可用,前端降级提示用)。
 #[tauri::command]
 pub(crate) fn stem_engine_status() -> serde_json::Value {
+    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
+        return serde_json::json!({ "available": false, "engine": null, "reason": "mobile-native-backend-required" });
+    }
     match veditor_ai::StemSeparator::detect() {
         Some(s) => serde_json::json!({ "available": true, "engine": s.engine }),
         None => serde_json::json!({ "available": false, "engine": null }),
@@ -102,6 +111,9 @@ pub(crate) fn separate_stems(
     clip_id: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
+        return Err(crate::mobile::mobile_media_unavailable("Stem separation"));
+    }
     let (doc, clip) = {
         let inner = state.inner.lock().unwrap();
         let clip = inner.doc.clip(&clip_id).cloned().ok_or("片段不存在")?;

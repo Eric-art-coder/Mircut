@@ -43,6 +43,9 @@ pub(crate) fn export_video(
     req: ExportRequest,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
+        return Err(crate::mobile::mobile_media_unavailable("Project export"));
+    }
     use veditor_export::ExportProgress;
     let (args, total_secs) = {
         let inner = state.inner.lock().unwrap();

@@ -50,6 +50,22 @@ cd app && pnpm tauri dev
 cd app && pnpm tauri build
 ```
 
+## Android / iOS 移动端
+
+移动端使用相同的 React 前端和 `crates/core` 文档模型，但桌面版的 FFmpeg 子进程、系统模型和桌面文件协议不会直接运行在手机沙箱中。
+
+```bash
+# Android(macOS/Linux)
+cd app && pnpm mobile:android:init
+cd app && pnpm mobile:android:dev
+
+# iOS(仅 macOS + Xcode)
+cd app && pnpm mobile:ios:init
+cd app && pnpm mobile:ios:dev
+```
+
+Android/iOS 初始化仍需要相应 SDK；移动端媒体导入、代理、导出和 AI 能力必须接入平台原生引擎后才能使用。
+
 ## 仓库结构
 
 | 路径 | 职责 |

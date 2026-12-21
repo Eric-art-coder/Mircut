@@ -471,6 +471,7 @@ fn main() {
     }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
         .manage(AppState::default()) // 自定义 veditor:// 协议:WebView 直接二进制加载预览帧,
         // 绕过 base64-over-IPC(大字符串高频传输致 WebKit 渲染进程崩溃)。
         .register_uri_scheme_protocol("veditor", |_app, request| {
@@ -512,6 +513,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             ping,
             mobile::get_mobile_info,
+            mobile::get_mobile_paths,
             read_text_file,
             write_text_file,
             read_media_base64,

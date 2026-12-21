@@ -368,6 +368,10 @@ fn spawn_lazy_proxy(app: tauri::AppHandle, asset_id: String, source: String) {
 
 #[tauri::command(async)]
 pub(crate) fn probe_media(path: String) -> Result<MediaInfo, String> {
+    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
+        let _ = &path;
+        return Err(crate::mobile::mobile_media_unavailable("Media probing"));
+    }
     veditor_media::probe(&PathBuf::from(&path)).map_err(|e| e.to_string())
 }
 
@@ -459,6 +463,9 @@ pub(crate) fn import_media(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<ImportResult, String> {
+    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
+        return Err(crate::mobile::mobile_media_unavailable("Media import"));
+    }
     // 文本素材(txt/srt/ass/md/lrc):无媒体流,直接建素材(时长 0,拖入轨道生成文字块)
     let ext = PathBuf::from(&path)
         .extension()
@@ -520,6 +527,12 @@ pub(crate) struct ThumbResult {
 
 #[tauri::command(async)]
 pub(crate) fn gen_thumbnails(path: String, count: u32) -> Result<ThumbResult, String> {
+    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
+        let _ = (path, count);
+        return Err(crate::mobile::mobile_media_unavailable(
+            "Thumbnail generation",
+        ));
+    }
     let dir = std::env::temp_dir().join("veditor-media-cache/thumbs");
     let r =
         veditor_media::thumbnails(&PathBuf::from(&path), &dir, count).map_err(|e| e.to_string())?;
@@ -534,6 +547,12 @@ pub(crate) fn gen_thumbnails(path: String, count: u32) -> Result<ThumbResult, St
 
 #[tauri::command(async)]
 pub(crate) fn gen_waveform(path: String) -> Result<veditor_media::Waveform, String> {
+    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
+        let _ = &path;
+        return Err(crate::mobile::mobile_media_unavailable(
+            "Waveform generation",
+        ));
+    }
     veditor_media::waveform(&PathBuf::from(&path), 10).map_err(|e| e.to_string())
 }
 
@@ -543,6 +562,10 @@ pub(crate) fn make_proxy(
     asset_id: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
+        let _ = (path, asset_id, state);
+        return Err(crate::mobile::mobile_media_unavailable("Proxy generation"));
+    }
     let out = std::env::temp_dir().join(format!("veditor-media-cache/proxy_{asset_id}.mp4"));
     let spec = veditor_media::ProxySpec {
         source: PathBuf::from(&path),

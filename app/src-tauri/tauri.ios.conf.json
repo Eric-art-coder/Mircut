@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "com.veditor.app",
+  "app": {
+    "windows": [
+      {
+        "title": "MirCut 镜刻",
+        "fullscreen": false,
+        "resizable": false
+      }
+    ],
+    "security": {
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPDATA/**", "$APPCACHE/**", "$TMPDIR/**"]
+      },
+      "csp": null
+    }
+  }
+}
