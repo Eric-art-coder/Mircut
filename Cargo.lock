@@ -3747,6 +3747,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-veditor-mobile-media"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "tauri-runtime"
 version = "2.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4358,6 +4369,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-fs",
+ "tauri-plugin-veditor-mobile-media",
  "ureq",
  "veditor-ai",
  "veditor-core",

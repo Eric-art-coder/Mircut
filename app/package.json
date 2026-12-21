@@ -11,9 +11,11 @@
     "mobile:android:init": "tauri android init",
     "mobile:android:dev": "tauri android dev",
     "mobile:android:build": "tauri android build",
+    "mobile:ffmpeg:android": "bash ../scripts/build-mobile-ffmpeg.sh android",
     "mobile:ios:init": "tauri ios init",
     "mobile:ios:dev": "tauri ios dev",
     "mobile:ios:build": "tauri ios build",
+    "mobile:ffmpeg:ios": "bash ../scripts/build-mobile-ffmpeg.sh ios",
     "test": "vitest run",
     "test:e2e": "playwright test"
   },

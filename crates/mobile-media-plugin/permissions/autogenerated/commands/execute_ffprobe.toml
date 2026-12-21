@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-execute-ffprobe"
+description = "Enables the execute_ffprobe command without any pre-configured scope."
+commands.allow = ["execute_ffprobe"]
+
+[[permission]]
+identifier = "deny-execute-ffprobe"
+description = "Denies the execute_ffprobe command without any pre-configured scope."
+commands.deny = ["execute_ffprobe"]

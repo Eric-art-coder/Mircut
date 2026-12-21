@@ -53,6 +53,23 @@ cd app && pnpm tauri build
 ## Android / iOS 移动端
 
 移动端使用相同的 React 前端和 `crates/core` 文档模型，但桌面版的 FFmpeg 子进程、系统模型和桌面文件协议不会直接运行在手机沙箱中。
+FFmpeg 移动端桥接使用 FFmpegKitNext LGPL 构建，必须先在 Android/Linux 或 iOS/macOS 的 Nix 环境生成原生库:
+
+```bash
+# Android:需要 Nix + Android SDK/NDK (由 FFmpegKitNext Nix profile 提供)
+cd app && pnpm mobile:ffmpeg:android
+cd app && pnpm mobile:android:init
+cd app && pnpm mobile:android:dev
+
+# iOS:需要 macOS + Xcode + Nix
+cd app && pnpm mobile:ffmpeg:ios
+cd app && pnpm mobile:ios:init
+cd app && pnpm mobile:ios:dev
+```
+
+FFmpegKitNext 源码固定使用 v9.0.2，构建产物写入 `crates/mobile-media-plugin/android/maven` 或 `crates/mobile-media-plugin/ios/Frameworks`，这些原生二进制不会提交到仓库。移动端导入、预览和导出还需接入该桥接；whisper-cli、espeak-ng/piper 等 AI 命令行工具也需要独立的原生实现。
+
+原先的手动初始化命令:
 
 ```bash
 # Android(macOS/Linux)
@@ -64,7 +81,7 @@ cd app && pnpm mobile:ios:init
 cd app && pnpm mobile:ios:dev
 ```
 
-Android/iOS 初始化仍需要相应 SDK；移动端媒体导入、代理、导出和 AI 能力必须接入平台原生引擎后才能使用。
+Android/iOS 初始化仍需要相应 SDK。
 
 ## 仓库结构
 

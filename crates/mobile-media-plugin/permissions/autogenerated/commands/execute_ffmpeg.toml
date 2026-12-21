@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-execute-ffmpeg"
+description = "Enables the execute_ffmpeg command without any pre-configured scope."
+commands.allow = ["execute_ffmpeg"]
+
+[[permission]]
+identifier = "deny-execute-ffmpeg"
+description = "Denies the execute_ffmpeg command without any pre-configured scope."
+commands.deny = ["execute_ffmpeg"]
