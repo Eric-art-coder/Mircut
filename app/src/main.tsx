@@ -4,6 +4,7 @@ import { installMockTauri } from "./mockTauri";
 import { initTheme, applyTheme, THEME_MIGRATE } from "./theme";
 import { initLang } from "./i18n";
 import App from "./App";
+import { getMobileEnvironment } from "./mobile";
 import "./styles.css";
 
 // 冒烟测试模式(VITE_MOCK_TAURI=1):在任何 API 调用前安装 IPC mock
@@ -20,6 +21,12 @@ try {
   /* 忽略 */
 }
 initLang();
+
+const mobile = getMobileEnvironment();
+document.documentElement.classList.toggle("is-mobile", mobile.isMobile);
+document.documentElement.classList.toggle("is-touch", mobile.isTouch);
+document.documentElement.style.setProperty("--sat", `${mobile.safeAreaTop}px`);
+document.documentElement.style.setProperty("--sab", `${mobile.safeAreaBottom}px`);
 
 // 全局错误捕获 -> 后端落盘(~/.veditor/js.log),崩溃诊断用
 async function reportJsError(kind: string, detail: string) {

@@ -1,6 +1,6 @@
 [package]
 name = "veditor-app"
-description = "VEditor 桌面应用(Tauri 壳)"
+description = "MirCut desktop and mobile application shell"
 version.workspace = true
 edition.workspace = true
 

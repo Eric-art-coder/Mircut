@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "VEditor 主窗口能力",
+  "description": "VEditor desktop and mobile main-window capabilities",
   "windows": ["main"],
   "permissions": [
     "core:default",

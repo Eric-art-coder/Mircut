@@ -8,6 +8,7 @@ mod export;
 mod fx;
 mod media;
 mod migrate;
+mod mobile;
 mod models;
 
 use crate::config::set_whisper_cli_path;
@@ -510,6 +511,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             ping,
+            mobile::get_mobile_info,
             read_text_file,
             write_text_file,
             read_media_base64,

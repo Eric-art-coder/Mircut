@@ -954,3 +954,34 @@ fieldset legend {
   color: var(--accent);
   border-color: var(--accent);
 }
+
+/* Tauri Mobile: avoid browser chrome and keep controls inside safe areas. */
+.is-mobile {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  padding-top: env(safe-area-inset-top, var(--sat, 0px));
+  padding-bottom: env(safe-area-inset-bottom, var(--sab, 0px));
+}
+
+.is-mobile .btn,
+.is-mobile button {
+  min-height: 44px;
+  touch-action: manipulation;
+}
+
+.is-mobile .timeline {
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+}
+
+@media (max-width: 900px) {
+  .is-mobile .flexlayout__layout {
+    min-height: 0;
+  }
+
+  .is-mobile .ant-modal,
+  .is-mobile .ant-drawer {
+    max-width: calc(100vw - 16px);
+  }
+}

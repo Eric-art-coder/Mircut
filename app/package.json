@@ -8,6 +8,12 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "mobile:android:init": "tauri android init",
+    "mobile:android:dev": "tauri android dev",
+    "mobile:android:build": "tauri android build",
+    "mobile:ios:init": "tauri ios init",
+    "mobile:ios:dev": "tauri ios dev",
+    "mobile:ios:build": "tauri ios build",
     "test": "vitest run",
     "test:e2e": "playwright test"
   },
