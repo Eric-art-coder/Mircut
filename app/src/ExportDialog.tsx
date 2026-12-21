@@ -6,6 +6,7 @@ import type { Document } from "./types";
 import { t } from "./i18n";
 import { useLang } from "./useLang";
 import PopupSelect, { type PopupSelectOption } from "./PopupSelect";
+import { getMobileEnvironment } from "./mobile";
 
 interface Props {
   doc: Document;
@@ -110,7 +111,12 @@ function hwLabel(id: string): string {
 }
 
 function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
-  const [exportPath, setExportPath] = useState("/tmp/veditor-export.mp4");
+  const isMobile =
+    getMobileEnvironment().isMobile ||
+    (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+  const [exportPath, setExportPath] = useState(
+    isMobile ? "MirCut-export.mp4" : "/tmp/veditor-export.mp4"
+  );
   const [exportCmd, setExportCmd] = useState("");
   const [presets, setPresets] = useState<api.ExportPresetInfo[]>([]);
   const [presetIdx, setPresetIdx] = useState(0);
@@ -160,9 +166,8 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
   const req: api.ExportRequest = useMemo(
     () => ({
       outPath: exportPath,
-      // 合成分辨率 = 预览窗口设置的画布分辨率(导出与预览所见即所得)
-      width: doc.width ?? 1280,
-      height: doc.height ?? 720,
+      width: preset?.width ?? doc.width ?? 1280,
+      height: preset?.height ?? doc.height ?? 720,
       fps: preset?.fps ?? Math.round(fps),
       quality,
       format,
@@ -327,8 +332,12 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
   }
 
   async function onCancelRunning() {
-    await api.cancelExport();
-    onStatus("已取消当前导出");
+    try {
+      await api.cancelExport();
+      onStatus("已取消当前导出");
+    } catch (error) {
+      onStatus(`取消导出失败: ${error}`);
+    }
   }
 
   const pendingCount = queue.filter((t) => t.status === "pending").length;
@@ -354,7 +363,7 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
           border: "1px solid var(--border-strong)",
           borderRadius: "var(--radius-pop)",
           padding: 18,
-          width: 480,
+          width: isMobile ? "calc(100vw - 24px)" : 480,
           maxHeight: "84vh",
           overflowY: "auto",
           fontSize: 12,
@@ -371,6 +380,11 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
             ✕
           </button>
         </div>
+        {isMobile && (
+          <div style={{ color: "var(--text-dim)" }}>
+            导出为 H.264 MP4，并保存到系统视频库/照片图库
+          </div>
+        )}
 
         {/* 平台预设 */}
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -388,6 +402,7 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
         </label>
 
         {/* 视频编码器(试编探测;按版权分组,不可用置灰) */}
+        {!isMobile && (
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {t("export.encoder")}
           <PopupSelect
@@ -438,8 +453,10 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
             }
           />
         </label>
+        )}
 
         {/* 容器格式(与编码器兼容联动;不合法组合禁用)+ 一键免版税 */}
+        {!isMobile && (
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
           容器
           <PopupSelect
@@ -466,6 +483,7 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
             免版税
           </button>
         </label>
+        )}
         {format === "gif" && (
           <div style={{ color: "var(--text-dim)", fontSize: 11 }}>
             GIF 动图:无音频,自动限 15fps / 640 宽;质量滑条控制调色板颜色数
@@ -501,6 +519,7 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
         </label>
 
         {/* 仅音频导出(混音全部未静音音频;免版税容器为主) */}
+        {!isMobile && (
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
           仅音频
           <PopupSelect
@@ -515,8 +534,10 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
             导出音频
           </button>
         </label>
+        )}
 
         {/* 输出路径 */}
+        {!isMobile && (
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {t("export.path")}
           <input
@@ -529,8 +550,10 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
             {t("export.browse")}
           </button>
         </label>
+        )}
 
         {/* 命令预览 */}
+        {!isMobile && (
         <div>
           <button className="btn" onClick={onPreviewCmd}>
             {t("export.cmdPreview")}
@@ -556,6 +579,7 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
             </code>
           )}
         </div>
+        )}
 
         {/* 队列 */}
         <fieldset style={{ borderColor: "var(--border)" }}>
@@ -564,9 +588,11 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
             <button className="btn" onClick={onEnqueue} disabled={busy}>
               {t("export.enqueue")}
             </button>
-            <button className="btn" onClick={onEnqueueAllPresets} disabled={busy}>
-              {t("export.enqueueAll")}
-            </button>
+            {!isMobile && (
+              <button className="btn" onClick={onEnqueueAllPresets} disabled={busy}>
+                {t("export.enqueueAll")}
+              </button>
+            )}
             <button className="btn" onClick={() => setPaused((p) => !p)}>
               {paused ? t("export.resume") : t("export.pause")}
             </button>
@@ -623,28 +649,33 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
                 )}
                 {task.status === "running" && (
                   <>
-                    <div
-                      style={{
-                        width: 70,
-                        height: 6,
-                        background: "var(--surface)",
-                        borderRadius: "var(--radius-ctl)",
-                        overflow: "hidden",
-                        flexShrink: 0,
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: `${task.pct}%`,
-                          height: "100%",
-                          background: "var(--progress)",
-                          transition: "width 0.2s",
-                        }}
-                      />
-                    </div>
-                    <span style={{ color: "var(--text-dim)", width: 34, textAlign: "right" }}>
-                      {Math.round(task.pct)}%
-                    </span>
+                    {!isMobile && (
+                      <>
+                        <div
+                          style={{
+                            width: 70,
+                            height: 6,
+                            background: "var(--surface)",
+                            borderRadius: "var(--radius-ctl)",
+                            overflow: "hidden",
+                            flexShrink: 0,
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${task.pct}%`,
+                              height: "100%",
+                              background: "var(--progress)",
+                              transition: "width 0.2s",
+                            }}
+                          />
+                        </div>
+                        <span style={{ color: "var(--text-dim)", width: 34, textAlign: "right" }}>
+                          {Math.round(task.pct)}%
+                        </span>
+                      </>
+                    )}
+                    {isMobile && <span style={{ color: "var(--text-dim)" }}>编码中…</span>}
                     <button className="btn sm" onClick={onCancelRunning}>
                       {t("export.cancel")}
                     </button>
@@ -670,12 +701,16 @@ function ExportDialogInner({ doc, fps, onClose, onStatus }: Props) {
           <button className="btn" onClick={onClose} disabled={busy}>
             {t("export.close")}
           </button>
-          <button className="btn" onClick={() => onPublish("douyin")}>
-            {t("export.publishDouyin")}
-          </button>
-          <button className="btn" onClick={() => onPublish("bilibili")}>
-            {t("export.publishBili")}
-          </button>
+          {!isMobile && (
+            <>
+              <button className="btn" onClick={() => onPublish("douyin")}>
+                {t("export.publishDouyin")}
+              </button>
+              <button className="btn" onClick={() => onPublish("bilibili")}>
+                {t("export.publishBili")}
+              </button>
+            </>
+          )}
           {/* 主操作:导出到上方配置的路径(入队即开始,队列自动执行) */}
           <button
             className="btn primary"

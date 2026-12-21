@@ -37,43 +37,109 @@ fn default_quality() -> u32 {
     50
 }
 
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn find_mobile_h264_encoder(output: &str, is_android: bool) -> Option<&'static str> {
+    let candidates: &[&str] = if is_android {
+        &["h264_mediacodec", "libx264", "libopenh264"]
+    } else {
+        &["h264_videotoolbox", "libx264", "libopenh264"]
+    };
+    candidates.iter().copied().find(|candidate| {
+        output
+            .lines()
+            .any(|line| line.split_whitespace().any(|token| token == *candidate))
+    })
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn detect_mobile_h264_encoder(app: &tauri::AppHandle) -> Result<String, String> {
+    use tauri_plugin_veditor_mobile_media::MobileMediaExt;
+
+    let response = app
+        .mobile_media()
+        .execute_ffmpeg(vec!["-hide_banner".into(), "-encoders".into()])
+        .map_err(|error| format!("无法查询手机 FFmpeg 编码器: {error}"))?;
+    if response.return_code != Some(0) {
+        return Err(format!("手机 FFmpeg 编码器查询失败: {}", response.output));
+    }
+
+    find_mobile_h264_encoder(&response.output, cfg!(target_os = "android"))
+        .map(str::to_string)
+        .ok_or_else(|| "此设备内置 FFmpeg 没有可用的 H.264 编码器，无法导出 MP4".to_string())
+}
+
 #[tauri::command(async)]
 pub(crate) fn export_video(
     app: tauri::AppHandle,
     req: ExportRequest,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    if cfg!(target_os = "android") || cfg!(target_os = "ios") {
-        return Err(crate::mobile::mobile_media_unavailable("Project export"));
+    if cfg!(any(target_os = "android", target_os = "ios")) && req.audio_only {
+        return Err("Audio-only export is not yet available on mobile".into());
     }
-    use veditor_export::ExportProgress;
-    let (args, total_secs) = {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let mobile_vcodec = Some(detect_mobile_h264_encoder(&app)?);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let mobile_vcodec: Option<String> = None;
+    let (args, total_secs, output_path) = {
         let inner = state.inner.lock().unwrap();
         // C9:队列任务带快照时按入队时刻的文档编译,不受排队期间剪辑影响
         let doc = req
             .doc_snapshot
             .clone()
             .unwrap_or_else(|| inner.doc.clone());
-        let vcodec = req.vcodec.unwrap_or_else(|| "libx264".into());
-        let format = req.format.clone().unwrap_or_else(|| {
-            PathBuf::from(&req.out_path)
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .unwrap_or_else(|| "mp4".into())
-        });
+        let vcodec = mobile_vcodec
+            .clone()
+            .or_else(|| req.vcodec.clone())
+            .unwrap_or_else(|| "libx264".into());
+        let format = if cfg!(any(target_os = "android", target_os = "ios")) {
+            "mp4".to_string()
+        } else {
+            req.format.clone().unwrap_or_else(|| {
+                PathBuf::from(&req.out_path)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .unwrap_or_else(|| "mp4".into())
+            })
+        };
         veditor_export::validate_format(&vcodec, &format)?;
         // 导出前预检:编码器试编不可用直接报错(不渲染到一半才失败)
-        if !req.audio_only {
+        if !req.audio_only && !cfg!(any(target_os = "android", target_os = "ios")) {
             ensure_encoder_usable(&vcodec)?;
         }
+        let output_path = if cfg!(any(target_os = "android", target_os = "ios")) {
+            use tauri::Manager;
+            let directory = app
+                .path()
+                .app_cache_dir()
+                .map_err(|error| error.to_string())?
+                .join("exports");
+            std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+            let stem = PathBuf::from(&req.out_path)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("MirCut-export")
+                .chars()
+                .map(|character| {
+                    if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                        character
+                    } else {
+                        '_'
+                    }
+                })
+                .collect::<String>();
+            directory.join(format!("{stem}.mp4"))
+        } else {
+            PathBuf::from(&req.out_path)
+        };
         // 质量 1-100 -> 编码数值(q50 ≈ crf20;显式 crf 兼容旧调用)
         let crf = req
             .crf
             .unwrap_or_else(|| veditor_export::quality_to_value(req.quality));
         // 合成分辨率:请求未显式指定(0)时用工程画布尺寸 —— 预览分辨率即导出分辨率
         let params = veditor_export::ExportParams {
-            out_path: PathBuf::from(&req.out_path),
+            out_path: output_path.clone(),
             width: if req.width > 0 { req.width } else { doc.width },
             height: if req.height > 0 {
                 req.height
@@ -100,7 +166,7 @@ pub(crate) fn export_video(
             return Err("AI 抠像序列已丢失(系统清理或工程来自其他机器):请在检查器对该片段重新执行 AI 人像抠像,或移除抠像后导出".into());
         }
         args.retain(|a| a != "__MATTING_DIR_MISSING__");
-        (args, total)
+        (args, total, output_path)
     };
     // 注册取消句柄并后台执行,进度经事件推送
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -108,26 +174,94 @@ pub(crate) fn export_video(
         .lock()
         .unwrap()
         .replace(cancel.clone());
-    let _ = app; // 事件通过闭包内的 app handle 发送
-    let app2 = app.clone();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    use veditor_export::ExportProgress;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let progress_cb = move |p: ExportProgress| {
+        let app2 = app.clone();
         let payload = match p {
             ExportProgress::Running(pct) => serde_json::json!({ "percent": pct }),
             ExportProgress::Done => serde_json::json!({ "percent": 100.0, "done": true }),
         };
         let _ = tauri::Emitter::emit(&app2, "export-progress", payload);
     };
-    veditor_export::run_export_tracked(&args, total_secs, &progress_cb, cancel)
-        .map(|p| p.to_string_lossy().to_string())
-        .map_err(|e| e.to_string())
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = total_secs;
+        use tauri_plugin_veditor_mobile_media::{MobileMediaExt, SaveExportRequest};
+        let mut mobile_args = vec![
+            "-progress".into(),
+            "pipe:2".into(),
+            "-nostats".into(),
+            "-nostdin".into(),
+        ];
+        mobile_args.extend(args);
+        let response = match app.mobile_media().execute_ffmpeg(mobile_args) {
+            Ok(response) => response,
+            Err(error) => {
+                let _ = std::fs::remove_file(&output_path);
+                return Err(error.to_string());
+            }
+        };
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&output_path);
+            return Err("导出已取消".into());
+        }
+        if response.return_code != Some(0) {
+            let _ = std::fs::remove_file(&output_path);
+            return Err(format!(
+                "FFmpeg 导出失败(退出码 {:?}): {}",
+                response.return_code, response.output
+            ));
+        }
+        let display_name = output_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("MirCut-export.mp4")
+            .to_string();
+        let saved = app
+            .mobile_media()
+            .save_export(SaveExportRequest {
+                output_path: output_path.to_string_lossy().into_owned(),
+                display_name,
+            })
+            .map_err(|error| error.to_string())?;
+        let _ = std::fs::remove_file(&output_path);
+        let _ = tauri::Emitter::emit(
+            &app,
+            "export-progress",
+            serde_json::json!({ "percent": 100.0, "done": true }),
+        );
+        Ok(saved.path)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = output_path;
+        veditor_export::run_export_tracked(&args, total_secs, &progress_cb, cancel)
+            .map(|path| path.to_string_lossy().to_string())
+            .map_err(|error| error.to_string())
+    }
 }
 
 #[tauri::command]
-pub(crate) fn cancel_export() -> bool {
-    if let Some(c) = state_export_cancel().lock().unwrap().as_ref() {
-        c.store(true, std::sync::atomic::Ordering::Relaxed);
+pub(crate) fn cancel_export(app: tauri::AppHandle) -> Result<bool, String> {
+    let cancel = state_export_cancel().lock().unwrap().clone();
+    if let Some(cancel) = &cancel {
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    true
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        use tauri_plugin_veditor_mobile_media::MobileMediaExt;
+        if let Err(error) = app.mobile_media().cancel() {
+            if let Some(cancel) = &cancel {
+                cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            return Err(format!("Failed to cancel mobile export: {error}"));
+        }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let _ = app;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -437,6 +571,22 @@ pub(crate) fn preview_export_cmd(req: ExportRequest, state: State<'_, AppState>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_h264_encoder_selection_prefers_platform_hardware() {
+        let output = " V..... libopenh264 OpenH264 H.264 / AVC / MPEG-4 AVC\n\
+                      V..... h264_mediacodec Android MediaCodec H.264\n\
+                      V..... h264_videotoolbox VideoToolbox H.264";
+        assert_eq!(
+            find_mobile_h264_encoder(output, true),
+            Some("h264_mediacodec")
+        );
+        assert_eq!(
+            find_mobile_h264_encoder(output, false),
+            Some("h264_videotoolbox")
+        );
+        assert_eq!(find_mobile_h264_encoder("no h264 encoders", true), None);
+    }
 
     #[test]
     fn probe_args_per_family() {

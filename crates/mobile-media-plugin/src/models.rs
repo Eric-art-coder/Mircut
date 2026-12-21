@@ -50,3 +50,15 @@ pub struct StageMediaRequest {
 pub struct StageMediaResponse {
     pub path: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveExportRequest {
+    pub output_path: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveExportResponse {
+    pub path: String,
+}

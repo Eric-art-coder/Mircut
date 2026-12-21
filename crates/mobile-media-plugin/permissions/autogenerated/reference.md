@@ -84,4 +84,30 @@ Denies the execute_ffprobe command without any pre-configured scope.
 
 </td>
 </tr>
+
+<tr>
+<td>
+
+`veditor-mobile-media:allow-save-export`
+
+</td>
+<td>
+
+Enables the save_export command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`veditor-mobile-media:deny-save-export`
+
+</td>
+<td>
+
+Denies the save_export command without any pre-configured scope.
+
+</td>
+</tr>
 </table>

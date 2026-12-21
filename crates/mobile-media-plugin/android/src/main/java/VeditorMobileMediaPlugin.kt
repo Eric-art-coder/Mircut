@@ -13,6 +13,10 @@ import com.arthenica.ffmpegkit.FFprobeKit
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.net.Uri
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileInputStream
@@ -35,6 +39,12 @@ class StageMediaArgs {
     var sourcePath: String = ""
     var outputDirectory: String = ""
     var fileKey: String = ""
+}
+
+@InvokeArg
+class SaveExportArgs {
+    var outputPath: String = ""
+    var displayName: String = ""
 }
 
 @TauriPlugin
@@ -79,6 +89,7 @@ class VeditorMobileMediaPlugin(private val activity: Activity) : Plugin(activity
             } else {
                 null
             }
+
             val displayName = if (sourceUri.scheme == "content") {
                 activity.contentResolver.query(
                     sourceUri,
@@ -124,6 +135,49 @@ class VeditorMobileMediaPlugin(private val activity: Activity) : Plugin(activity
             invoke.resolveObject(mapOf("path" to output.absolutePath))
         } catch (error: Exception) {
             invoke.reject("Unable to import selected media: ${error.message}", error)
+        }
+    }
+
+    @Command
+    fun saveExport(invoke: Invoke) {
+        val args = invoke.parseArgs(SaveExportArgs::class.java)
+        val source = File(args.outputPath)
+        if (!source.isFile || source.length() == 0L) {
+            invoke.reject("Exported video was not found or is empty")
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            invoke.reject("Saving exported videos requires Android 10 or later")
+            return
+        }
+        val name = args.displayName
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .ifBlank { "MirCut-export.mp4" }
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/MirCut")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val resolver = activity.contentResolver
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri == null) {
+            invoke.reject("Unable to create a video in the Movies library")
+            return
+        }
+        try {
+            resolver.openOutputStream(uri, "w")?.use { output ->
+                source.inputStream().use { input -> input.copyTo(output) }
+            } ?: throw IllegalStateException("Unable to open the video library destination")
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            if (resolver.update(uri, values, null, null) != 1) {
+                throw IllegalStateException("Unable to publish the exported video")
+            }
+            invoke.resolveObject(mapOf("path" to name))
+        } catch (error: Exception) {
+            resolver.delete(uri, null, null)
+            invoke.reject("Unable to save exported video: ${error.message}", error)
         }
     }
 

@@ -1,4 +1,5 @@
 import AVFoundation
+import Photos
 import ffmpegkit
 import SwiftRs
 import Tauri
@@ -17,6 +18,11 @@ class StageMediaArgs: Decodable {
     var sourcePath: String
     var outputDirectory: String
     var fileKey: String
+}
+
+class SaveExportArgs: Decodable {
+    var outputPath: String
+    var displayName: String
 }
 
 class VeditorMobileMediaPlugin: Plugin {
@@ -84,6 +90,45 @@ class VeditorMobileMediaPlugin: Plugin {
             invoke.resolve(["path": output.path])
         } catch {
             invoke.reject("Unable to import selected media: \(error.localizedDescription)")
+        }
+    }
+
+    @objc public func saveExport(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(SaveExportArgs.self)
+        let source = URL(fileURLWithPath: args.outputPath)
+        guard
+            let attributes = try? FileManager.default.attributesOfItem(atPath: source.path),
+            let fileSize = attributes[.size] as? NSNumber,
+            fileSize.intValue > 0
+        else {
+            invoke.reject("Exported video was not found or is empty")
+            return
+        }
+        let saveToPhotos: (PHAuthorizationStatus) -> Void = { status in
+            let authorized: Bool
+            if #available(iOS 14, *) {
+                authorized = status == .authorized || status == .limited
+            } else {
+                authorized = status == .authorized
+            }
+            guard authorized else {
+                invoke.reject("Permission to add videos to Photos was denied")
+                return
+            }
+            PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: source)
+            } completionHandler: { success, error in
+                if success {
+                    invoke.resolve(["path": args.displayName])
+                } else {
+                    invoke.reject("Unable to save exported video to Photos: \(error?.localizedDescription ?? "unknown error")")
+                }
+            }
+        }
+        if #available(iOS 14, *) {
+            PHPhotoLibrary.requestAuthorization(for: .addOnly, handler: saveToPhotos)
+        } else {
+            PHPhotoLibrary.requestAuthorization(saveToPhotos)
         }
     }
 

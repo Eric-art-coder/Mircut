@@ -20,11 +20,9 @@ pub(crate) fn get_mobile_info() -> MobileInfo {
             "desktop"
         },
         is_mobile: cfg!(target_os = "android") || cfg!(target_os = "ios"),
-        ffmpeg_supported: cfg!(all(target_os = "linux", not(target_os = "android")))
-            || cfg!(target_os = "windows")
-            || cfg!(target_os = "macos"),
+        ffmpeg_supported: true,
         native_media_supported: cfg!(target_os = "android") || cfg!(target_os = "ios"),
-        project_export_supported: cfg!(not(any(target_os = "android", target_os = "ios"))),
+        project_export_supported: true,
         ai_models_supported: true,
     }
 }

@@ -67,7 +67,7 @@ cd app && pnpm mobile:ios:init
 cd app && pnpm mobile:ios:dev
 ```
 
-FFmpegKitNext 源码固定使用 v9.0.2，构建产物写入 `crates/mobile-media-plugin/android/maven` 或 `crates/mobile-media-plugin/ios/Frameworks`，这些原生二进制不会提交到仓库。媒体文件会复制到应用私有目录，再由移动端 FFmpeg/FFprobe 完成探测、缩略图、波形及素材预览；项目完整合成预览和视频导出仍待接入移动端。AI 字幕使用 `whisper-rs` 内嵌推理和按需下载的 `ggml-base.bin` / `ggml-small.bin`；TTS 使用 Android/iOS 系统语音，具体音色由设备及系统安装情况决定，不依赖 `whisper-cli`、`espeak-ng` 或 Piper。Whisper 模型保存在应用私有数据目录。桌面继续使用原有 CLI/Piper 实现。
+FFmpegKitNext 源码固定使用 v9.0.2，构建产物写入 `crates/mobile-media-plugin/android/maven` 或 `crates/mobile-media-plugin/ios/Frameworks`，这些原生二进制不会提交到仓库。媒体文件会复制到应用私有目录，再由移动端 FFmpeg/FFprobe 完成探测、缩略图、波形及素材预览。移动端支持将时间轴合成为 H.264/MP4，并保存到 Android Movies/MirCut 或 iOS 照片图库；Android 10 及以上可用，iOS 首次保存需要授权。项目完整合成预览仍待接入移动端。AI 字幕使用 `whisper-rs` 内嵌推理和按需下载的 `ggml-base.bin` / `ggml-small.bin`；TTS 使用 Android/iOS 系统语音，具体音色由设备及系统安装情况决定，不依赖 `whisper-cli`、`espeak-ng` 或 Piper。Whisper 模型保存在应用私有数据目录。桌面继续使用原有 CLI/Piper 实现。
 
 原先的手动初始化命令:
 

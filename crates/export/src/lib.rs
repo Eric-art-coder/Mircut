@@ -94,11 +94,17 @@ pub enum EncoderFamily {
     Qsv,
     Vaapi,
     Amf,
+    NativeH264,
 }
 
 /// vcodec 名 -> 编码器家族。
 pub fn encoder_family(vcodec: &str) -> EncoderFamily {
-    if vcodec.ends_with("nvenc") {
+    if matches!(
+        vcodec,
+        "h264_mediacodec" | "h264_videotoolbox" | "libopenh264"
+    ) {
+        EncoderFamily::NativeH264
+    } else if vcodec.ends_with("nvenc") {
         EncoderFamily::Nvenc
     } else if vcodec.ends_with("qsv") {
         EncoderFamily::Qsv
@@ -2358,6 +2364,20 @@ pub fn compile_ffmpeg_cmd(doc: &Document, params: &ExportParams) -> Vec<String> 
             EncoderFamily::Nvenc | EncoderFamily::Vaapi => {
                 args.extend(["-qp".into(), q]);
             }
+            EncoderFamily::NativeH264 => {
+                let pixels = params.width as f64 * params.height as f64;
+                let resolution_scale = (pixels / (1920.0 * 1080.0)).clamp(0.15, 4.0);
+                let frame_rate_scale = (params.fps.max(1) as f64 / 30.0).clamp(0.5, 2.0);
+                let quality_scale = 2.0_f64
+                    .powf((20.0 - params.crf as f64) / 6.0)
+                    .clamp(0.35, 2.5);
+                let bitrate_mbps =
+                    (8.0 * resolution_scale * frame_rate_scale * quality_scale).clamp(0.4, 50.0);
+                args.extend([
+                    "-b:v".into(),
+                    format!("{}k", (bitrate_mbps * 1000.0).round() as u32),
+                ]);
+            }
         }
     }
     // 音频编码:webm 容器必须 opus;仅音频导出按容器选免费/兼容编码;
@@ -3691,6 +3711,26 @@ mod tests {
         let args = compile_ffmpeg_cmd(&doc(), &params);
         assert!(args.contains(&"-rc".to_string()) && args.contains(&"cqp".to_string()));
         assert!(args.contains(&"-qp_i".to_string()) && args.contains(&"21".to_string()));
+    }
+
+    #[test]
+    fn native_h264_encoders_use_bitrate_rate_control() {
+        for encoder in ["h264_mediacodec", "h264_videotoolbox", "libopenh264"] {
+            assert_eq!(encoder_family(encoder), EncoderFamily::NativeH264);
+            assert!(validate_format(encoder, "mp4").is_ok());
+            let params = ExportParams {
+                vcodec: encoder.into(),
+                crf: 20,
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                ..Default::default()
+            };
+            let args = compile_ffmpeg_cmd(&doc(), &params);
+            let pos = args.iter().position(|arg| arg == "-b:v").expect(encoder);
+            assert_eq!(args[pos + 1], "8000k");
+            assert!(!args.iter().any(|arg| arg == "-crf"));
+        }
     }
 
     #[test]
